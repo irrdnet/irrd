@@ -332,7 +332,10 @@ class PreloadStoreManager(ExceptionLoggingProcess):
         """
         try:
             self._redis_conn.delete(
-                REDIS_ORIGIN_ROUTE4_STORE_KEY, REDIS_ORIGIN_ROUTE6_STORE_KEY, REDIS_AS_SET_STORE_KEY
+                REDIS_ORIGIN_ROUTE4_STORE_KEY,
+                REDIS_ORIGIN_ROUTE6_STORE_KEY,
+                REDIS_AS_SET_STORE_KEY,
+                REDIS_ROUTE_SET_STORE_KEY,
             )
         except valkey.ConnectionError as rce:  # pragma: no cover
             logger.error(

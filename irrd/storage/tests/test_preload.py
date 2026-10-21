@@ -22,6 +22,8 @@ from ..queries import RPSLDatabaseQuery
 # Use different stores in tests
 TEST_REDIS_ORIGIN_ROUTE4_STORE_KEY = "TEST-irrd-preload-origin-route4"
 TEST_REDIS_ORIGIN_ROUTE6_STORE_KEY = "TEST-irrd-preload-origin-route6"
+TEST_REDIS_AS_SET_STORE_KEY = "TEST-irrd-preload-as-set"
+TEST_REDIS_ROUTE_SET_STORE_KEY = "TEST-irrd-preload-route-set"
 TEST_REDIS_PRELOAD_RELOAD_CHANNEL = "TEST-irrd-preload-reload-channel"
 TEST_REDIS_PRELOAD_COMPLETE_CHANNEL = "TEST-irrd-preload-complete-channel"
 
@@ -41,6 +43,8 @@ def mock_redis_keys(monkeypatch, config_override):
     monkeypatch.setattr(
         "irrd.storage.preload.REDIS_ORIGIN_ROUTE6_STORE_KEY", TEST_REDIS_ORIGIN_ROUTE6_STORE_KEY
     )
+    monkeypatch.setattr("irrd.storage.preload.REDIS_AS_SET_STORE_KEY", TEST_REDIS_AS_SET_STORE_KEY)
+    monkeypatch.setattr("irrd.storage.preload.REDIS_ROUTE_SET_STORE_KEY", TEST_REDIS_ROUTE_SET_STORE_KEY)
     monkeypatch.setattr(
         "irrd.storage.preload.REDIS_PRELOAD_RELOAD_CHANNEL", TEST_REDIS_PRELOAD_RELOAD_CHANNEL
     )
@@ -274,6 +278,22 @@ def test_pubsub_thread_reloads_after_reconnect(monkeypatch):
 
     assert flatten_mock_calls(callback) == [["", (), {}]]
     assert not thread.should_reload
+
+
+def test_clear_existing_data(mock_redis_keys):
+    preload_manager = PreloadStoreManager()
+    preload_manager.update_route_store({"TEST1_AS65546": {"192.0.2.0/25"}}, {})
+    preload_manager.update_as_set_store({"TEST1_AS-SET1": {"AS65530"}})
+    preload_manager.update_route_set_store({"TEST1_RS-SET1": {"192.0.2.0/25"}})
+
+    preload_manager._clear_existing_data()
+
+    assert not preload_manager._redis_conn.exists(
+        TEST_REDIS_ORIGIN_ROUTE4_STORE_KEY,
+        TEST_REDIS_ORIGIN_ROUTE6_STORE_KEY,
+        TEST_REDIS_AS_SET_STORE_KEY,
+        TEST_REDIS_ROUTE_SET_STORE_KEY,
+    )
 
 
 class TestPreloadUpdater:
