@@ -89,16 +89,14 @@ class SourceExportRunner:
                 fh.write(b"# EOF\n")
 
             os.chmod(filename_tmp, EXPORT_PERMISSIONS)
-            if filename_serial.exists():
-                os.unlink(filename_serial)
             os.replace(filename_tmp, filename_export)
         except Exception:
             filename_tmp.unlink(missing_ok=True)
             raise
 
+        filename_serial.unlink(missing_ok=True)
         if serial is not None:
-            with open(filename_serial, "w") as fh:
-                fh.write(str(serial))
+            filename_serial.write_text(str(serial))
             os.chmod(filename_serial, EXPORT_PERMISSIONS)
 
         self.database_handler.record_serial_exported(self.source, serial)

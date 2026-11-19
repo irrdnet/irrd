@@ -211,11 +211,13 @@ class TestSourceExportRunner:
         )
         mock_dh.execute_query = lambda q: next(responses)
 
+        serial_filename = Path(tmpdir + "/TEST.CURRENTSERIAL")
+        serial_filename.write_text("424241")
+
         runner = SourceExportRunner("TEST")
         runner.run()
         runner.run()
 
-        serial_filename = Path(tmpdir + "/TEST.CURRENTSERIAL")
         assert not serial_filename.exists()
 
         export_filename = tmpdir + "/test.db.gz"
