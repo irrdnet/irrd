@@ -4,6 +4,8 @@ from itertools import cycle, repeat
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
+
 from irrd.utils.test_utils import flatten_mock_calls
 
 from ..mirror_runners_export import EXPORT_PERMISSIONS, SourceExportRunner
@@ -81,6 +83,7 @@ class TestSourceExportRunner:
             ["sources", (["TEST"],), {}],
             ["default_suppression", (), {}],
         ]
+        assert sorted(p.name for p in Path(tmpdir).iterdir()) == ["TEST.CURRENTSERIAL", "test.db.gz"]
         assert "Starting a source export for TEST" in caplog.text
         assert "Export for TEST complete" in caplog.text
 
@@ -155,6 +158,24 @@ class TestSourceExportRunner:
         assert "An exception occurred while attempting to run an export for TEST" in caplog.text
         assert "expected-test-error" in caplog.text
 
+    def test_failed_export_keeps_previous_files(self, tmpdir):
+        (Path(tmpdir) / "test.db.gz").write_bytes(b"previous export")
+        (Path(tmpdir) / "TEST.CURRENTSERIAL").write_text("424241")
+
+        runner = SourceExportRunner("TEST")
+        # The serial query succeeds, the query for the objects to export does not
+        runner.database_handler = Mock(
+            execute_query=Mock(
+                side_effect=[iter([{"serial_newest_seen": "424242"}]), ValueError("expected-test-error")]
+            )
+        )
+        with pytest.raises(ValueError):
+            runner._export(str(tmpdir))
+
+        assert (Path(tmpdir) / "test.db.gz").read_bytes() == b"previous export"
+        assert (Path(tmpdir) / "TEST.CURRENTSERIAL").read_text() == "424241"
+        assert sorted(p.name for p in Path(tmpdir).iterdir()) == ["TEST.CURRENTSERIAL", "test.db.gz"]
+
     def test_export_no_serial(self, tmpdir, config_override, monkeypatch, caplog):
         config_override(
             {
@@ -190,11 +211,13 @@ class TestSourceExportRunner:
         )
         mock_dh.execute_query = lambda q: next(responses)
 
+        serial_filename = Path(tmpdir + "/TEST.CURRENTSERIAL")
+        serial_filename.write_text("424241")
+
         runner = SourceExportRunner("TEST")
         runner.run()
         runner.run()
 
-        serial_filename = Path(tmpdir + "/TEST.CURRENTSERIAL")
         assert not serial_filename.exists()
 
         export_filename = tmpdir + "/test.db.gz"

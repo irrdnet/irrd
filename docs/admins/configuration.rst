@@ -729,7 +729,8 @@ Sources
   |br| **Change takes effect**: after SIGHUP, at the next NRTM update or full import.
 * ``sources.{name}.export_destination``: a path to save full exports, including
   a serial file, of this source. The data is initially written to a temporary
-  file, and then moved to the destination path. The export of RPSL data is always
+  file in this directory, named ``.<name>.db.gz.tmp``, and then atomically moved
+  to the destination path. The export of RPSL data is always
   gzipped. If there is no serial information available for the source, no serial
   file is produced, but the RPSL data is still exported. This directory needs
   to exist already, IRRd will not create it. File permissions are always set
