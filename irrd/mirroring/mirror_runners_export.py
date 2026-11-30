@@ -89,12 +89,12 @@ class SourceExportRunner:
                 fh.write(b"# EOF\n")
 
             os.chmod(filename_tmp, EXPORT_PERMISSIONS)
+            filename_serial.unlink(missing_ok=True)
             os.replace(filename_tmp, filename_export)
         except Exception:
             filename_tmp.unlink(missing_ok=True)
             raise
 
-        filename_serial.unlink(missing_ok=True)
         if serial is not None:
             filename_serial.write_text(str(serial))
             os.chmod(filename_serial, EXPORT_PERMISSIONS)
