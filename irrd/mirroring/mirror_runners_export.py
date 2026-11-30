@@ -59,7 +59,7 @@ class SourceExportRunner:
     def _export(self, export_destination, remove_auth_hashes=True, dummify_object=True):
         filename_export = Path(export_destination) / f"{self.source.lower()}.db.gz"
         filename_serial = Path(export_destination) / f"{self.source.upper()}.CURRENTSERIAL"
-        filename_tmp = Path(export_destination) / f".{self.source.lower()}.db.gz"
+        filename_tmp = Path(export_destination) / f".{self.source.lower()}.db.gz.tmp"
 
         query = DatabaseStatusQuery().source(self.source)
 
