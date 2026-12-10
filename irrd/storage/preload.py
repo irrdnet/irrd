@@ -1,3 +1,4 @@
+import json
 import logging
 import random
 import signal
@@ -27,7 +28,6 @@ REDIS_PRELOAD_COMPLETE_CHANNEL = "irrd-preload-complete-channel"
 REDIS_PRELOAD_LEGACY_COMPLETE_MESSAGE = "complete"
 REDIS_CONTENTS_LIST_SEPARATOR = ","
 REDIS_KEY_PK_SOURCE_SEPARATOR = "_"
-REDIS_PRELOAD_MESSAGE_SEPARATOR = "|"
 
 logger = logging.getLogger(__name__)
 
@@ -150,11 +150,13 @@ class Preloader:
         If sources_changed is provided, only the data for those sources
         is reloaded.
         """
-        message = REDIS_PRELOAD_MESSAGE_SEPARATOR.join(
-            [
-                REDIS_CONTENTS_LIST_SEPARATOR.join(object_classes_changed or [REDIS_PRELOAD_ALL_MESSAGE]),
-                REDIS_CONTENTS_LIST_SEPARATOR.join(sources_changed or [REDIS_PRELOAD_ALL_SOURCES_MESSAGE]),
-            ]
+        message = json.dumps(
+            {
+                "classes": sorted(object_classes_changed)
+                if object_classes_changed
+                else [REDIS_PRELOAD_ALL_MESSAGE],
+                "sources": sorted(sources_changed) if sources_changed else None,
+            }
         )
         self._redis_conn.publish(REDIS_PRELOAD_RELOAD_CHANNEL, message)
 
@@ -363,13 +365,18 @@ class PreloadStoreManager(ExceptionLoggingProcess):
         change that prompted this reload call will already be processed
         by the thread that is currently waiting.
         """
-        classes_message, _, sources_message = message.partition(REDIS_PRELOAD_MESSAGE_SEPARATOR)
-        classes = set(classes_message.split(REDIS_CONTENTS_LIST_SEPARATOR))
-        all_classes = classes_message == REDIS_PRELOAD_ALL_MESSAGE
+        try:
+            reload_request = json.loads(message)
+        except json.JSONDecodeError:
+            # A message from an older IRRd version, which did not use JSON and
+            # did not name sources, so a full reload of all sources is needed.
+            reload_request = {"classes": [REDIS_PRELOAD_ALL_MESSAGE], "sources": None, "legacy": True}
+        classes = set(reload_request.get("classes") or [])
+        all_classes = REDIS_PRELOAD_ALL_MESSAGE in classes
         update_routes = all_classes or bool(classes.intersection({"route", "route6"}))
         update_as_sets = all_classes or bool(classes.intersection({"as-set", "aut-num"}))
         update_route_sets = all_classes or bool(classes.intersection({"route-set", "route", "route6"}))
-        sources = sources_from_message(sources_message)
+        sources = None if reload_request.get("legacy") else (set(reload_request.get("sources") or []) or None)
 
         if not any([update_routes, update_as_sets, update_route_sets]):
             return
