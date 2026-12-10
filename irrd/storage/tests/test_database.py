@@ -540,13 +540,16 @@ class TestDatabaseHandlerLive:
         assert len(list(self.dh.execute_query(RPSLDatabaseQuery().sources(["TEST2"])))) == 1
 
         assert self.dh.timestamp_last_committed_transaction() > initial_tx_timestamp
-
+        self.dh.commit()
         self.dh.close()
 
-        assert flatten_mock_calls(self.dh.changed_objects_tracker.preloader.signal_reload) == [
-            ["", ({"route"},), {}],
-            ["", ({"route"},), {}],
+        signal_reload_calls = flatten_mock_calls(self.dh.changed_objects_tracker.preloader.signal_reload)
+        assert signal_reload_calls[:2] == [
+            ["", ({"route"}, {"TEST", "TEST2"}), {}],
+            ["", ({"route"}, {"TEST2"}), {}],
         ]
+        # TEST from deleting all its objects, TEST2 from the upsert above
+        assert signal_reload_calls[2][1][1] == {"TEST", "TEST2"}
 
     def test_disable_journaling(self, monkeypatch, irrd_db_mock_preload):
         monkeypatch.setenv("IRRD_SOURCES_TEST_AUTHORITATIVE", "1")

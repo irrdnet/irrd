@@ -21,9 +21,11 @@ REDIS_AS_SET_STORE_KEY = b"irrd-preload-as-set"
 REDIS_ROUTE_SET_STORE_KEY = b"irrd-preload-route-set"
 REDIS_PRELOAD_RELOAD_CHANNEL = "irrd-preload-reload-channel"
 REDIS_PRELOAD_ALL_MESSAGE = "unknown-classes-changed-preload-all"
+REDIS_PRELOAD_ALL_SOURCES_MESSAGE = "unknown-sources-changed-preload-all"
 REDIS_PRELOAD_COMPLETE_CHANNEL = "irrd-preload-complete-channel"
 REDIS_CONTENTS_LIST_SEPARATOR = ","
 REDIS_KEY_PK_SOURCE_SEPARATOR = "_"
+REDIS_PRELOAD_MESSAGE_SEPARATOR = "|"
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,20 @@ large data sets, this can improve performance.
 SetMembers = namedtuple("SetMembers", ["members", "object_class"])
 
 
+def source_from_store_key(key: bytes) -> str:
+    return key.decode("ascii").split(REDIS_KEY_PK_SOURCE_SEPARATOR, 1)[0]
+
+
+def sources_from_message(message: str) -> set[str] | None:
+    """
+    Extract the changed sources from a reload or complete message.
+    None means all sources, including messages without sources.
+    """
+    if not message or message == REDIS_PRELOAD_ALL_SOURCES_MESSAGE:
+        return None
+    return set(message.split(REDIS_CONTENTS_LIST_SEPARATOR))
+
+
 class PersistentPubSubWorkerThread(valkey.client.PubSubWorkerThread):
     """
     This is a variation of PubSubWorkerThread which persists after an error.
@@ -48,6 +64,7 @@ class PersistentPubSubWorkerThread(valkey.client.PubSubWorkerThread):
     def __init__(self, callback, *args, **kwargs):
         self.callback = callback
         self.should_resubscribe = True
+        self.should_reload = False
         super().__init__(*args, **kwargs)
 
     def run(self):
@@ -57,11 +74,15 @@ class PersistentPubSubWorkerThread(valkey.client.PubSubWorkerThread):
                 if self.should_resubscribe:
                     self.pubsub.subscribe(**{REDIS_PRELOAD_COMPLETE_CHANNEL: self.callback})
                     self.should_resubscribe = False
+                if self.should_reload:
+                    # Messages may have been missed, so reload all sources
+                    self.should_reload = False
+                    self.callback()
                 self.pubsub.get_message(ignore_subscribe_messages=True, timeout=self.sleep_time)
-            except valkey.ConnectionError as rce:  # pragma: no cover
+            except valkey.ConnectionError as rce:
                 logger.error(f"Failed redis pubsub connection, attempting reconnect and reload in 5s: {rce}")
                 time.sleep(5)
-                self.should_resubscribe = True
+                self.should_resubscribe = self.should_reload = True
             except Exception as exc:  # pragma: no cover
                 logger.error(
                     "Error while loading in-memory preload, attempting reconnect and reload in 5s,"
@@ -69,7 +90,7 @@ class PersistentPubSubWorkerThread(valkey.client.PubSubWorkerThread):
                     exc_info=exc,
                 )
                 time.sleep(5)
-                self.should_resubscribe = True
+                self.should_resubscribe = self.should_reload = True
         self.pubsub.close()  # pragma: no cover
 
 
@@ -92,6 +113,10 @@ class Preloader:
         which is automatically updated.
         """
         self._redis_conn = valkey.Valkey.from_url(get_setting("redis_url"))
+        self._origin_route4_store: dict[str, dict[str, str]] = {}
+        self._origin_route6_store: dict[str, dict[str, str]] = {}
+        self._as_set_store: dict[str, dict[str, str]] = {}
+        self._route_set_store: dict[str, dict[str, str]] = {}
         if enable_queries:
             self._pubsub = self._redis_conn.pubsub()
             self._pubsub_thread = PersistentPubSubWorkerThread(
@@ -104,7 +129,9 @@ class Preloader:
                 # from Redis right away instead of waiting for a signal.
                 self._load_preload_data_into_memory()
 
-    def signal_reload(self, object_classes_changed: set[str] | None = None) -> None:
+    def signal_reload(
+        self, object_classes_changed: set[str] | None = None, sources_changed: set[str] | None = None
+    ) -> None:
         """
         Perform a (re)load.
         Should be called after changes to the DB have been committed.
@@ -114,11 +141,14 @@ class Preloader:
 
         If object_classes_changed is provided, a reload is only performed
         if those classes are relevant to the data in the preload store.
+        If sources_changed is provided, only the data for those sources
+        is reloaded.
         """
-        message = (
-            REDIS_CONTENTS_LIST_SEPARATOR.join(object_classes_changed)
-            if object_classes_changed
-            else REDIS_PRELOAD_ALL_MESSAGE
+        message = REDIS_PRELOAD_MESSAGE_SEPARATOR.join(
+            [
+                REDIS_CONTENTS_LIST_SEPARATOR.join(object_classes_changed or [REDIS_PRELOAD_ALL_MESSAGE]),
+                REDIS_CONTENTS_LIST_SEPARATOR.join(sources_changed or [REDIS_PRELOAD_ALL_SOURCES_MESSAGE]),
+            ]
         )
         self._redis_conn.publish(REDIS_PRELOAD_RELOAD_CHANNEL, message)
 
@@ -203,24 +233,39 @@ class Preloader:
         if not getattr(sys, "_called_from_test", None):
             time.sleep(random.random())  # pragma: no cover
 
-        new_origin_route4_store = {}
-        new_origin_route6_store = {}
-        new_as_set_store = {}
-        new_route_set_store = {}
+        sources = None
+        if redis_message and self._memory_loaded:
+            # Until the first load is complete, all sources are needed.
+            sources = sources_from_message(redis_message["data"].decode("ascii"))
 
-        def _load(redis_key, target):
-            for key, routes in self._redis_conn.hgetall(redis_key).items():
-                if key == SENTINEL_HASH_CREATED:
+        def _load(redis_key, current_store):
+            """
+            Load one store from redis, keeping other sources' data on a scoped
+            reload. The new store is always built and then set, so that readers
+            never see a partial store.
+            """
+            if not sources:
+                new_store: dict[str, dict[str, str]] = dict()
+                items = self._redis_conn.hgetall(redis_key).items()
+            else:
+                new_store = {source: data for source, data in current_store.items() if source not in sources}
+                keys = [
+                    key for key in self._redis_conn.hkeys(redis_key) if source_from_store_key(key) in sources
+                ]
+                items = zip(keys, self._redis_conn.hmget(redis_key, keys)) if keys else []
+
+            for key, value in items:
+                if key == SENTINEL_HASH_CREATED or value is None:
+                    # No value: removed by a newer update, which sends its own message
                     continue
-                source, origin = key.decode("ascii").split(REDIS_KEY_PK_SOURCE_SEPARATOR, 1)
-                if source not in target:
-                    target[source] = {}
-                target[source][origin] = routes.decode("ascii")
+                source, pk = key.decode("ascii").split(REDIS_KEY_PK_SOURCE_SEPARATOR, 1)
+                new_store.setdefault(source, dict())[pk] = value.decode("ascii")
+            return new_store
 
-        _load(REDIS_ORIGIN_ROUTE4_STORE_KEY, new_origin_route4_store)
-        _load(REDIS_ORIGIN_ROUTE6_STORE_KEY, new_origin_route6_store)
-        _load(REDIS_AS_SET_STORE_KEY, new_as_set_store)
-        _load(REDIS_ROUTE_SET_STORE_KEY, new_route_set_store)
+        new_origin_route4_store = _load(REDIS_ORIGIN_ROUTE4_STORE_KEY, self._origin_route4_store)
+        new_origin_route6_store = _load(REDIS_ORIGIN_ROUTE6_STORE_KEY, self._origin_route6_store)
+        new_as_set_store = _load(REDIS_AS_SET_STORE_KEY, self._as_set_store)
+        new_route_set_store = _load(REDIS_ROUTE_SET_STORE_KEY, self._route_set_store)
 
         self._origin_route4_store = new_origin_route4_store
         self._origin_route6_store = new_origin_route6_store
@@ -309,16 +354,13 @@ class PreloadStoreManager(ExceptionLoggingProcess):
         change that prompted this reload call will already be processed
         by the thread that is currently waiting.
         """
-        classes = set(message.split(REDIS_CONTENTS_LIST_SEPARATOR))
-        update_routes = message == REDIS_PRELOAD_ALL_MESSAGE or bool(
-            classes.intersection({"route", "route6"})
-        )
-        update_as_sets = message == REDIS_PRELOAD_ALL_MESSAGE or bool(
-            classes.intersection({"as-set", "aut-num"})
-        )
-        update_route_sets = message == REDIS_PRELOAD_ALL_MESSAGE or bool(
-            classes.intersection({"route-set", "route", "route6"})
-        )
+        classes_message, _, sources_message = message.partition(REDIS_PRELOAD_MESSAGE_SEPARATOR)
+        classes = set(classes_message.split(REDIS_CONTENTS_LIST_SEPARATOR))
+        all_classes = classes_message == REDIS_PRELOAD_ALL_MESSAGE
+        update_routes = all_classes or bool(classes.intersection({"route", "route6"}))
+        update_as_sets = all_classes or bool(classes.intersection({"as-set", "aut-num"}))
+        update_route_sets = all_classes or bool(classes.intersection({"route-set", "route", "route6"}))
+        sources = sources_from_message(sources_message)
 
         if not any([update_routes, update_as_sets, update_route_sets]):
             return
@@ -331,37 +373,30 @@ class PreloadStoreManager(ExceptionLoggingProcess):
                 thread.update_as_sets = True
             if update_route_sets:
                 thread.update_route_sets = True
+            thread.add_sources(sources)
 
         self._remove_dead_threads()
         if len(self._threads) > 1:
             # Another thread is already scheduled to follow the current one
             return
         thread = PreloadUpdater(
-            self, self._reload_lock, update_routes, update_as_sets, update_route_sets, daemon=True
+            self, self._reload_lock, update_routes, update_as_sets, update_route_sets, sources, daemon=True
         )
         thread.start()
         self._threads.append(thread)
 
-    def update_route_store(self, new_origin_route4_store, new_origin_route6_store) -> bool:
+    def update_route_store(self, new_origin_route4_store, new_origin_route6_store, sources=None) -> bool:
         """
         Store the new route information in redis. Returns True on success, False on failure.
         """
         try:
             pipeline = self._redis_conn.pipeline(transaction=True)
-            pipeline.delete(REDIS_ORIGIN_ROUTE4_STORE_KEY, REDIS_ORIGIN_ROUTE6_STORE_KEY)
-            # The redis store can't store sets, only strings
-            origin_route4_str_dict = {
-                k: REDIS_CONTENTS_LIST_SEPARATOR.join(v) for k, v in new_origin_route4_store.items()
-            }
-            origin_route6_str_dict = {
-                k: REDIS_CONTENTS_LIST_SEPARATOR.join(v) for k, v in new_origin_route6_store.items()
-            }
-            # Redis can't handle empty dicts, but the dict needs to be present
-            # in order not to block queries.
-            origin_route4_str_dict[SENTINEL_HASH_CREATED] = "1"
-            origin_route6_str_dict[SENTINEL_HASH_CREATED] = "1"
-            pipeline.hset(REDIS_ORIGIN_ROUTE4_STORE_KEY, mapping=origin_route4_str_dict)
-            pipeline.hset(REDIS_ORIGIN_ROUTE6_STORE_KEY, mapping=origin_route6_str_dict)
+            self._queue_store_update(
+                pipeline, REDIS_ORIGIN_ROUTE4_STORE_KEY, new_origin_route4_store, sources
+            )
+            self._queue_store_update(
+                pipeline, REDIS_ORIGIN_ROUTE6_STORE_KEY, new_origin_route6_store, sources
+            )
             pipeline.execute()
 
             return True
@@ -369,36 +404,53 @@ class PreloadStoreManager(ExceptionLoggingProcess):
         except valkey.ConnectionError as rce:  # pragma: no cover
             return self._handle_preload_update_error(rce)
 
-    def update_as_set_store(self, new_as_set_store) -> bool:
+    def update_as_set_store(self, new_as_set_store, sources=None) -> bool:
         """
         Store the new as-set information in redis. Returns True on success, False on failure.
         """
-        return self.update_set_store(new_as_set_store, REDIS_AS_SET_STORE_KEY)
+        return self.update_set_store(new_as_set_store, REDIS_AS_SET_STORE_KEY, sources)
 
-    def update_route_set_store(self, new_route_set_store) -> bool:
+    def update_route_set_store(self, new_route_set_store, sources=None) -> bool:
         """
         Store the new route-set information in redis. Returns True on success, False on failure.
         """
-        return self.update_set_store(new_route_set_store, REDIS_ROUTE_SET_STORE_KEY)
+        return self.update_set_store(new_route_set_store, REDIS_ROUTE_SET_STORE_KEY, sources)
 
-    def update_set_store(self, new_store, redis_key) -> bool:
+    def update_set_store(self, new_store, redis_key, sources=None) -> bool:
         try:
             pipeline = self._redis_conn.pipeline(transaction=True)
-            pipeline.delete(redis_key)
-            # The redis store can't store sets, only strings
-            set_str_dict = {k: REDIS_CONTENTS_LIST_SEPARATOR.join(v) for k, v in new_store.items()}
-            # Redis can't handle empty dicts, but the dict needs to be present
-            # in order not to block queries.
-            set_str_dict[SENTINEL_HASH_CREATED] = "1"
-            pipeline.hset(redis_key, mapping=set_str_dict)
+            self._queue_store_update(pipeline, redis_key, new_store, sources)
             pipeline.execute()
             return True
         except valkey.ConnectionError as rce:  # pragma: no cover
             return self._handle_preload_update_error(rce)
 
-    def signal_redis_store_updated(self):
+    def _queue_store_update(self, pipeline, redis_key, new_store, sources) -> None:
+        """
+        Queue the commands to replace one store in redis, for all sources
+        or only those in `sources`, removing keys of objects that no longer
+        exist. The commands run in one transaction, so queries are answered
+        from either the old or the new data.
+        """
+        if not sources:
+            pipeline.delete(redis_key)
+        else:
+            existing_keys = [
+                key for key in self._redis_conn.hkeys(redis_key) if source_from_store_key(key) in sources
+            ]
+            if existing_keys:
+                pipeline.hdel(redis_key, *existing_keys)
+        # The redis store can't store sets, only strings
+        store_str_dict = {k: REDIS_CONTENTS_LIST_SEPARATOR.join(v) for k, v in new_store.items()}
+        # Redis can't handle empty dicts, but the dict needs to be present
+        # in order not to block queries.
+        store_str_dict[SENTINEL_HASH_CREATED] = "1"
+        pipeline.hset(redis_key, mapping=store_str_dict)
+
+    def signal_redis_store_updated(self, sources=None):
+        message = REDIS_CONTENTS_LIST_SEPARATOR.join(sources or [REDIS_PRELOAD_ALL_SOURCES_MESSAGE])
         try:
-            self._redis_conn.publish(REDIS_PRELOAD_COMPLETE_CHANNEL, "complete")
+            self._redis_conn.publish(REDIS_PRELOAD_COMPLETE_CHANNEL, message)
             return True
 
         except valkey.ConnectionError as rce:  # pragma: no cover
@@ -437,6 +489,7 @@ class PreloadUpdater(threading.Thread):
         update_routes,
         update_as_sets,
         update_route_sets,
+        sources: set[str] | None = None,
         *args,
         **kwargs,
     ):
@@ -445,7 +498,13 @@ class PreloadUpdater(threading.Thread):
         self.update_routes = update_routes
         self.update_as_sets = update_as_sets
         self.update_route_sets = update_route_sets
+        self.sources = sources
         super().__init__(*args, **kwargs)
+
+    def add_sources(self, sources: set[str] | None) -> None:
+        """Include further sources in this update; None means all sources."""
+        if self.sources is not None:
+            self.sources = None if sources is None else self.sources | sources
 
     def run(self, mock_database_handler=None) -> None:
         """
@@ -488,15 +547,18 @@ class PreloadUpdater(threading.Thread):
         else:
             dh = mock_database_handler
 
+        # Read once, so the set can not change while this update runs
+        sources = self.sources
+
         with dh:
             if self.update_routes:
-                self._update_routes(dh)
-            self._update_all_sets(dh)
+                self._update_routes(dh, sources)
+            self._update_all_sets(dh, sources)
 
-        if self.preloader.signal_redis_store_updated():
+        if self.preloader.signal_redis_store_updated(sources):
             logger.info(f"Completed preload store update from thread {self}, notified workers")
 
-    def _update_routes(self, dh):
+    def _update_routes(self, dh, sources):
         new_origin_route4_store: dict[str, set] = defaultdict(set)
         new_origin_route6_store: dict[str, set] = defaultdict(set)
 
@@ -505,6 +567,8 @@ class PreloadUpdater(threading.Thread):
             enable_ordering=False,
         )
         q = q.object_classes(["route", "route6"]).default_suppression()
+        if sources:
+            q = q.sources(list(sources))
         for result in dh.execute_query(q):
             prefix = result["ip_first"]
             key = result["source"] + REDIS_KEY_PK_SOURCE_SEPARATOR + "AS" + str(result["asn_first"])
@@ -514,21 +578,21 @@ class PreloadUpdater(threading.Thread):
                 new_origin_route4_store[key].add(f"{prefix}/{length}")
             if result["ip_version"] == 6:
                 new_origin_route6_store[key].add(f"{prefix}/{length}")
-        if self.preloader.update_route_store(new_origin_route4_store, new_origin_route6_store):
+        if self.preloader.update_route_store(new_origin_route4_store, new_origin_route6_store, sources):
             logger.debug(f"Completed updating preload route store from thread {self}")
 
-    def _update_all_sets(self, dh):
+    def _update_all_sets(self, dh, sources):
         if self.update_as_sets:
-            as_set_store = self._update_set(dh, "as-set", ["aut-num"])
-            if self.preloader.update_as_set_store(as_set_store):
+            as_set_store = self._update_set(dh, "as-set", ["aut-num"], sources)
+            if self.preloader.update_as_set_store(as_set_store, sources):
                 logger.debug(f"Completed updating preload as-set store from thread {self}")
 
         if self.update_route_sets:
-            route_set_store = self._update_set(dh, "route-set", ["route", "route6"])
-            if self.preloader.update_route_set_store(route_set_store):
+            route_set_store = self._update_set(dh, "route-set", ["route", "route6"], sources)
+            if self.preloader.update_route_set_store(route_set_store, sources):
                 logger.debug(f"Completed updating preload route-set store from thread {self}")
 
-    def _update_set(self, dh, set_class, member_classes):
+    def _update_set(self, dh, set_class, member_classes, sources):
         q = (
             RPSLDatabaseQuery(
                 column_names=["rpsl_pk", "parsed_data", "source"],
@@ -537,6 +601,8 @@ class PreloadUpdater(threading.Thread):
             .object_classes([set_class])
             .default_suppression()
         )
+        if sources:
+            q = q.sources(list(sources))
 
         member_store: dict[str, set] = {}
         mbrs_by_ref_per_set = {}
@@ -561,6 +627,8 @@ class PreloadUpdater(threading.Thread):
             .object_classes(member_classes)
             .default_suppression()
         )
+        if sources:
+            q = q.sources(list(sources))
         for row in dh.execute_query(q):
             for member_of in row["parsed_data"].get("member-of", []):
                 try:
