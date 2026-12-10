@@ -331,7 +331,7 @@ class DatabaseHandler:
 
         self._rpsl_pk_source_seen.add(rpsl_pk_source)
         self.changed_objects_tracker.object_modified(
-            rpsl_object.rpsl_object_class, rpsl_object.source(), rpsl_object.prefix
+            rpsl_object.rpsl_object_class, source, rpsl_object.prefix
         )
 
         if len(self._rpsl_upsert_buffer) > MAX_RECORDS_BUFFER_BEFORE_INSERT:
@@ -834,7 +834,7 @@ class DatabaseHandler:
         stmt = table.delete().where(table.c.source == source)
         self._connection.execute(stmt)
         # All objects are presumed to have been changed.
-        self.changed_objects_tracker.all_object_classes_updated()
+        self.changed_objects_tracker.all_object_classes_updated(source)
 
     def delete_all_roa_objects(self):
         """
@@ -1316,6 +1316,7 @@ class SessionChangedObjectsTracker:
         origin: JournalEntryOrigin | None = None,
     ):
         self._object_classes.add(object_class)
+        self._sources.add(source)
         if all(
             [
                 prefix,
@@ -1326,8 +1327,9 @@ class SessionChangedObjectsTracker:
         ):
             self._prefixes_for_routepref.add(prefix)
 
-    def all_object_classes_updated(self):
+    def all_object_classes_updated(self, source: str):
         self._object_classes.update(OBJECT_CLASS_MAPPING.keys())
+        self._sources.add(source)
 
     def pre_commit(self):
         """
@@ -1347,12 +1349,13 @@ class SessionChangedObjectsTracker:
 
     def commit(self):
         if self._object_classes:
-            self.preloader.signal_reload(self._object_classes)
+            self.preloader.signal_reload(self._object_classes, self._sources)
 
         self.reset()
 
     def reset(self):
         self._object_classes = set()
+        self._sources = set()
         self._prefixes_for_routepref = set()
 
 
