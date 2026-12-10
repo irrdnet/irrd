@@ -10,12 +10,14 @@ from irrd.utils.test_utils import flatten_mock_calls, make_mock_dh
 from ..preload import (
     REDIS_KEY_PK_SOURCE_SEPARATOR,
     REDIS_PRELOAD_ALL_MESSAGE,
+    REDIS_PRELOAD_ALL_SOURCES_MESSAGE,
     SENTINEL_HASH_CREATED,
     PersistentPubSubWorkerThread,
     Preloader,
     PreloadStoreManager,
     PreloadUpdater,
     SetMembers,
+    sources_from_message,
 )
 from ..queries import RPSLDatabaseQuery
 
@@ -255,6 +257,14 @@ class TestPreloading:
         time.sleep(1)
 
         assert new_preloader.routes_for_origins(["AS65547"], ["TEST2"]) == {"198.51.100.0/25"}
+
+
+def test_sources_from_message():
+    assert sources_from_message("") is None
+    assert sources_from_message(REDIS_PRELOAD_ALL_SOURCES_MESSAGE) is None
+    # Legacy message from older PreloadStoreManager versions
+    assert sources_from_message("complete") is None
+    assert sources_from_message("TEST1,TEST2") == {"TEST1", "TEST2"}
 
 
 def test_pubsub_thread_reloads_after_reconnect(monkeypatch):

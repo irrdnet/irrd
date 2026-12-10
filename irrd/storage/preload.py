@@ -23,6 +23,8 @@ REDIS_PRELOAD_RELOAD_CHANNEL = "irrd-preload-reload-channel"
 REDIS_PRELOAD_ALL_MESSAGE = "unknown-classes-changed-preload-all"
 REDIS_PRELOAD_ALL_SOURCES_MESSAGE = "unknown-sources-changed-preload-all"
 REDIS_PRELOAD_COMPLETE_CHANNEL = "irrd-preload-complete-channel"
+# Message published by older PreloadStoreManager versions after a store update.
+REDIS_PRELOAD_LEGACY_COMPLETE_MESSAGE = "complete"
 REDIS_CONTENTS_LIST_SEPARATOR = ","
 REDIS_KEY_PK_SOURCE_SEPARATOR = "_"
 REDIS_PRELOAD_MESSAGE_SEPARATOR = "|"
@@ -49,7 +51,11 @@ def sources_from_message(message: str) -> set[str] | None:
     Extract the changed sources from a reload or complete message.
     None means all sources, including messages without sources.
     """
-    if not message or message == REDIS_PRELOAD_ALL_SOURCES_MESSAGE:
+    if (
+        not message
+        or message == REDIS_PRELOAD_ALL_SOURCES_MESSAGE
+        or message == REDIS_PRELOAD_LEGACY_COMPLETE_MESSAGE
+    ):
         return None
     return set(message.split(REDIS_CONTENTS_LIST_SEPARATOR))
 
