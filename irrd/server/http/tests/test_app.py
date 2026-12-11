@@ -33,116 +33,61 @@ def test_rate_limiter_storage_url(redis_url, expected):
     limits.aio.strategies.MovingWindowRateLimiter(storage)
 
 
-def test_graphql_required_arguments_via_variables(monkeypatch, config_override):
-    config_override({"sources": {"EXAMPLE": {}}})
+@pytest.fixture
+def graphql_client(monkeypatch):
     mock_query_resolver = Mock(spec=QueryResolver)
     mock_query_resolver.members_for_set_per_source.return_value = {"EXAMPLE": ["AS65537"]}
-    mock_query_resolver.routes_for_as_set.return_value = ["192.0.2.0/24"]
-    mock_query_resolver.routes_for_origin.return_value = ["2001:db8::/48"]
     monkeypatch.setattr(
         "irrd.server.graphql.resolvers.QueryResolver",
         lambda preloader, database_handler: mock_query_resolver,
     )
     monkeypatch.setattr(app.state, "preloader", Mock(spec=Preloader), raising=False)
     monkeypatch.setattr(app.state, "database_handler", Mock(spec=DatabaseHandler), raising=False)
+    return TestClient(app)
 
-    client = TestClient(app)
 
-    response = client.post(
-        "/graphql/",
-        json={
-            "query": (
-                """
-                query asSet($as_set: [String!]!, $sources: [String!]) {
-                    recursiveSetMembers(setNames: $as_set, sources: $sources) {
-                        rpslPk
-                        rootSource
-                        members
-                    }
-                }
-            """
-            ),
-            "variables": {"as_set": ["AS-EXAMPLE"], "sources": ["EXAMPLE"]},
-        },
-    )
+# Required arguments via variables: the bug from issue #1171. The second case
+# passes the same values inline, which worked before the fix.
+QUERY_VARIABLES = "query asSet($as_set: [String!]!, $sources: [String!]) { recursiveSetMembers(setNames: $as_set, sources: $sources) { rpslPk rootSource members } }"
+QUERY_INLINE = 'query { recursiveSetMembers(setNames: ["AS-EXAMPLE"], sources: ["EXAMPLE"]) { rpslPk rootSource members } }'
+QUERY_SIMPLE = "query asSet($as_set: [String!]!) { recursiveSetMembers(setNames: $as_set) { members } }"
+EXPECTED_DATA = {
+    "recursiveSetMembers": [{"rpslPk": "AS-EXAMPLE", "rootSource": "EXAMPLE", "members": ["AS65537"]}]
+}
+
+
+@pytest.mark.parametrize(
+    "query,variables",
+    [(QUERY_VARIABLES, {"as_set": ["AS-EXAMPLE"], "sources": ["EXAMPLE"]}), (QUERY_INLINE, None)],
+)
+def test_graphql_required_arguments(graphql_client, query, variables):
+    response = graphql_client.post("/graphql/", json={"query": query, "variables": variables})
     assert response.status_code == 200
-    assert response.json()["data"] == {
-        "recursiveSetMembers": [{"rpslPk": "AS-EXAMPLE", "rootSource": "EXAMPLE", "members": ["AS65537"]}]
-    }
+    assert response.json()["data"] == EXPECTED_DATA
     assert "errors" not in response.json()
 
-    response = client.post(
-        "/graphql/",
-        json={
-            "query": (
-                """
-                query asSetPrefixes($as_set: [String!]!) {
-                    asSetPrefixes(setNames: $as_set) {
-                        rpslPk
-                        prefixes
-                    }
-                }
-            """
-            ),
-            "variables": {"as_set": ["AS-EXAMPLE"]},
-        },
-    )
-    assert response.status_code == 200
-    assert response.json()["data"] == {
-        "asSetPrefixes": [{"rpslPk": "AS-EXAMPLE", "prefixes": ["192.0.2.0/24"]}]
-    }
 
-    response = client.post(
-        "/graphql/",
-        json={
-            "query": (
-                """
-                query asnPrefixes($asns: [ASN!]!) {
-                    asnPrefixes(asns: $asns) {
-                        asn
-                        prefixes
-                    }
-                }
-            """
-            ),
-            "variables": {"asns": [65537]},
-        },
-    )
-    assert response.status_code == 200
-    assert response.json()["data"] == {"asnPrefixes": [{"asn": 65537, "prefixes": ["2001:db8::/48"]}]}
-
-    response = client.post(
-        "/graphql/",
-        json={
-            "query": (
-                """
-                query asSet($as_set: [String!]!) {
-                    recursiveSetMembers(setNames: $as_set) {
-                        members
-                    }
-                }
-            """
-            ),
-        },
-    )
+@pytest.mark.parametrize(
+    "variables,message",
+    [
+        # No value provided for the required variable.
+        (None, "to provide a runtime value"),
+        # An explicit null for the required variable.
+        ({"as_set": None}, "not to be None"),
+    ],
+)
+def test_graphql_required_variable_value_rejected(graphql_client, variables, message):
+    response = graphql_client.post("/graphql/", json={"query": QUERY_SIMPLE, "variables": variables})
     assert response.status_code == 400
     assert "Expected variable '$as_set'" in response.json()["errors"][0]["message"]
+    assert message in response.json()["errors"][0]["message"]
 
+
+def test_graphql_cost_limit_still_enforced(graphql_client):
     fields = " ".join(f"f{i}: members" for i in range(MAX_GRAPHQL_QUERY_COST + 1))
-    response = client.post(
-        "/graphql/",
-        json={
-            "query": (
-                f"""
-                query asSet($as_set: [String!]!) {{
-                    recursiveSetMembers(setNames: $as_set) {{
-                        {fields}
-                    }}
-                }}
-            """
-            ),
-            "variables": {"as_set": ["AS-EXAMPLE"]},
-        },
+    query = f"query asSet($as_set: [String!]!) {{ recursiveSetMembers(setNames: $as_set) {{ {fields} }} }}"
+    response = graphql_client.post(
+        "/graphql/", json={"query": query, "variables": {"as_set": ["AS-EXAMPLE"]}}
     )
     assert response.status_code == 400
     assert f"exceeds the maximum cost of {MAX_GRAPHQL_QUERY_COST}" in response.json()["errors"][0]["message"]

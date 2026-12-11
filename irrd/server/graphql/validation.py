@@ -39,13 +39,16 @@ def get_validation_rules(
     document: DocumentNode,
     data: dict[str, Any],
 ) -> list[type[ASTValidationRule]]:
-    raw_variables = data.get("variables") if isinstance(data, dict) else None
-    variables = raw_variables if isinstance(raw_variables, dict) else {}
+    # This must be a callable and not a static list: ariadne only calls it per
+    # request, which is the only way the cost validator can see the request's
+    # variables (https://github.com/mirumee/ariadne/issues/1319). Ariadne
+    # validates the request data before calling this, so data is a dict with
+    # variables being null or a dict.
     return [
         cost_validator(
             maximum_cost=MAX_GRAPHQL_QUERY_COST,
             default_cost=1,
-            variables=variables,
+            variables=data.get("variables") or {},
         )
     ]
 
