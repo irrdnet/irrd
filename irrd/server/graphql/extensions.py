@@ -33,7 +33,9 @@ class QueryMetadataExtension(Extension):
             data["sql_query_count"] = len(context["sql_queries"])
             data["sql_queries"] = context["sql_queries"]
 
-        request_json = context["request"]._json
+        # Starlette caches the parsed JSON body in the private _json attribute.
+        # Ariadne also routes WebSocket connections here, which do not have it.
+        request_json = getattr(context["request"], "_json", None)
         if isinstance(request_json, dict) and request_json.get("operationName") != "IntrospectionQuery":
             # Reformat the query to make it fit neatly on a single log line
             query = dict(request_json)
