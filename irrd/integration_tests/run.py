@@ -785,6 +785,25 @@ class TestIntegration:
         assert recursiveSetMembers[0]["rootSource"] == "TEST"
         assert set(recursiveSetMembers[0]["members"]) == {"AS65537", "AS65538", "AS65539", "AS65540"}
 
+        # Test recursiveSetMembers query with variables for required arguments
+        query = """query asSet($as_set: [String!]!, $sources: [String!]) {
+          recursiveSetMembers(setNames: $as_set, sources: $sources) {
+            rpslPk
+            rootSource
+            members
+          }
+        }
+        """
+        result = client.execute(
+            query=query,
+            variables={"as_set": ["AS65537:AS-TESTREF"], "sources": ["TEST"]},
+        )
+        recursiveSetMembers = result["data"]["recursiveSetMembers"]
+        assert len(recursiveSetMembers) == 1
+        assert recursiveSetMembers[0]["rpslPk"] == "AS65537:AS-TESTREF"
+        assert recursiveSetMembers[0]["rootSource"] == "TEST"
+        assert set(recursiveSetMembers[0]["members"]) == {"AS65537", "AS65538", "AS65539", "AS65540"}
+
     def _start_mailserver(self):
         """
         Start an SMTP server, configured as the SMTP server for all IRRD
