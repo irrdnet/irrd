@@ -1,5 +1,6 @@
 from graphql import GraphQLError
 from starlette.requests import HTTPConnection
+from starlette.websockets import WebSocket
 
 from irrd.server.query_resolver import InvalidQueryException
 
@@ -43,6 +44,23 @@ def test_query_metadata_extension_malformed_bodies():
     for body in ({}, {"query": 123}, [], None):
         mock_request._json = body
         assert extension.format({"request": mock_request}) == {}
+
+
+def test_query_metadata_extension_websocket_request():
+    # Ariadne also routes WebSocket connections to the extension, and these
+    # do not have a parsed JSON body.
+    async def receive():  # pragma: no cover
+        return {"type": "websocket.receive"}
+
+    async def send(message):  # pragma: no cover
+        pass
+
+    extension = QueryMetadataExtension()
+    mock_websocket = WebSocket({"type": "websocket", "client": ("127.0.0.1", 8000)}, receive, send)
+    context = {"request": mock_websocket}
+    extension.request_started(context)
+    result = extension.format(context)
+    assert "execution" in result
 
 
 def test_error_formatter():
