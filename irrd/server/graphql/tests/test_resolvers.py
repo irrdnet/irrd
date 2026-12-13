@@ -1,5 +1,6 @@
 from unittest.mock import Mock
 
+import graphql
 import pytest
 from graphql import GraphQLError
 from IPy import IP
@@ -7,6 +8,7 @@ from starlette.requests import HTTPConnection
 
 from irrd.routepref.status import RoutePreferenceStatus
 from irrd.rpki.status import RPKIStatus
+from irrd.rpsl.rpsl_objects import OBJECT_CLASS_MAPPING
 from irrd.scopefilter.status import ScopeFilterStatus
 from irrd.server.query_resolver import InvalidQueryException, QueryResolver
 from irrd.storage.database_handler import DatabaseHandler
@@ -68,7 +70,7 @@ MOCK_RPSL_DB_RESULT = [
 
 @pytest.fixture()
 def prepare_resolver(monkeypatch):
-    resolvers._collect_predicate_names = lambda info: ["asn", "prefix", "ipLast"]
+    resolvers._collect_predicate_names = lambda selections, fragments=None: ["asn", "prefix", "ipLast"]
 
     mock_database_query = Mock(spec=RPSLDatabaseQuery)
     monkeypatch.setattr(
@@ -110,17 +112,21 @@ class TestGraphQLResolvers:
         info, mock_database_query, mock_query_resolver = prepare_resolver
 
         with pytest.raises(InvalidQueryException):
-            resolvers.resolve_rpsl_objects(None, info)
+            list(resolvers.resolve_rpsl_objects(None, info))
         with pytest.raises(InvalidQueryException):
-            resolvers.resolve_rpsl_objects(None, info, object_class="route", sql_trace=True)
+            list(resolvers.resolve_rpsl_objects(None, info, object_class="route", sql_trace=True))
         with pytest.raises(InvalidQueryException):
-            resolvers.resolve_rpsl_objects(
-                None, info, object_class="route", rpki_status=[RPKIStatus.not_found], sql_trace=True
+            list(
+                resolvers.resolve_rpsl_objects(
+                    None, info, object_class="route", rpki_status=[RPKIStatus.not_found], sql_trace=True
+                )
             )
 
         # Should not raise InvalidQueryException
-        resolvers.resolve_rpsl_objects(
-            None, info, object_class="route", rpki_status=[RPKIStatus.invalid], sql_trace=True
+        list(
+            resolvers.resolve_rpsl_objects(
+                None, info, object_class="route", rpki_status=[RPKIStatus.invalid], sql_trace=True
+            )
         )
         mock_database_query.reset_mock()
 
@@ -179,6 +185,24 @@ class TestGraphQLResolvers:
             ["sources", (["TEST1"],), {}],
         ]
 
+    def test_resolve_rpsl_objects_record_limit_invalid(self, prepare_resolver, config_override):
+        config_override({"sources": {"TEST1": {}}})
+        info, _, _ = prepare_resolver
+        # recordLimit must be at least 1.
+        with pytest.raises(InvalidQueryException):
+            list(resolvers.resolve_rpsl_objects(None, info, rpsl_pk="pk", record_limit=0))
+        with pytest.raises(InvalidQueryException):
+            list(resolvers.resolve_rpsl_objects(None, info, rpsl_pk="pk", record_limit=-1))
+
+    def test_resolve_rpsl_objects_record_limit_null(self, prepare_resolver, config_override):
+        # An explicit null means "no limit": no error and no limit applied.
+        config_override({"sources": {"TEST1": {}}})
+        info, mock_database_query, _ = prepare_resolver
+        mock_database_query.reset_mock()
+        result = list(resolvers.resolve_rpsl_objects(None, info, rpsl_pk="pk", record_limit=None))
+        assert result == EXPECTED_RPSL_GRAPHQL_OUTPUT
+        mock_database_query.limit.assert_not_called()
+
     def test_strips_auth_attribute_hashes(self, prepare_resolver):
         info, mock_database_query, mock_query_resolver = prepare_resolver
 
@@ -208,6 +232,51 @@ class TestGraphQLResolvers:
                 "auth": ["CRYPT-Pw DummyValue  # Filtered for security"],
             }
         ]
+
+    def test_columns_for_graphql_selection_resolves_fragments(self):
+        # Fields requested through a named fragment spread or an inline
+        # fragment must still be translated into database columns. This is
+        # the bug from the fragment spread review: the spread was previously
+        # treated as a field name. This test deliberately does not use the
+        # prepare_resolver fixture, which patches out _collect_predicate_names.
+        info = Mock()
+        document = graphql.parse("""
+            query {
+              rpslObjects(rpslPk: "pk") {
+                ...RouteFields
+                ... on RPSLRoute {
+                  updated
+                }
+              }
+            }
+            fragment RouteFields on RPSLRoute {
+              asn
+              prefix
+              rpslPk
+            }
+            """)
+        info.field_nodes = [document.definitions[0].selection_set.selections[0]]
+        info.fragments = {
+            definition.name.value: definition
+            for definition in document.definitions
+            if isinstance(definition, graphql.FragmentDefinitionNode)
+        }
+
+        columns = resolvers._columns_for_graphql_selection(info)
+        assert "asn_first" in columns
+        assert "asn_last" in columns
+        assert "ip_first" in columns
+        assert "prefix_length" in columns
+        assert "updated" in columns
+
+    def test_resolve_rpsl_object_members_objs_does_not_mutate_class_state(self, prepare_resolver):
+        # The resolver must not mutate the class-level referring list, which is
+        # shared between requests and used for generating object templates.
+        info, _, _ = prepare_resolver
+        referring = OBJECT_CLASS_MAPPING["as-set"].fields["members"].referring
+        assert "aut-num" in referring
+        list(resolvers.resolve_rpsl_object_members_objs({"objectClass": "as-set", "source": "TEST1"}, info))
+        assert "aut-num" in referring
 
     def test_resolve_rpsl_object_mnt_by_objs(self, prepare_resolver):
         info, mock_database_query, mock_query_resolver = prepare_resolver

@@ -84,8 +84,12 @@ def resolve_rpsl_objects(_, info: GraphQLResolveInfo, **kwargs):
         column_names=_columns_for_graphql_selection(info), ordered_by_sources=False, enable_ordering=False
     )
 
-    if "record_limit" in kwargs:
-        query.limit(kwargs["record_limit"])
+    # recordLimit is nullable: an explicit null means no limit.
+    record_limit = kwargs.get("record_limit")
+    if record_limit is not None:
+        if record_limit < 1:
+            raise InvalidQueryException("recordLimit must be at least 1.")
+        query.limit(record_limit)
     if "rpsl_pk" in kwargs:
         query.rpsl_pks(kwargs["rpsl_pk"])
     if "object_class" in kwargs:
@@ -157,7 +161,8 @@ def resolve_rpsl_object_member_of_objs(rpsl_object, info: GraphQLResolveInfo):
 def resolve_rpsl_object_members_objs(rpsl_object, info: GraphQLResolveInfo):
     """Resolve membersObjs on RPSL objects"""
     object_klass = OBJECT_CLASS_MAPPING[rpsl_object["objectClass"]]
-    sub_object_classes = object_klass.fields["members"].referring  # type: ignore
+    # Copy: the removals below must not mutate the shared class-level field definition.
+    sub_object_classes = list(object_klass.fields["members"].referring)  # type: ignore
     # The reference to an aut-num should not be fully resolved, as the
     # reference is very weak.
     if "aut-num" in sub_object_classes:
@@ -340,7 +345,10 @@ def _columns_for_graphql_selection(info: GraphQLResolveInfo) -> Set[str]:
     """
     # Some columns are always retrieved
     columns = {"object_class", "source", "parsed_data", "rpsl_pk"}
-    fields = _collect_predicate_names(info.field_nodes[0].selection_set.selections)  # type: ignore
+    fields = _collect_predicate_names(
+        info.field_nodes[0].selection_set.selections,  # type: ignore[union-attr]
+        info.fragments,
+    )
     requested_fields = {ariadne.convert_camel_case_to_snake(f) for f in fields}
 
     for field in requested_fields:
@@ -356,11 +364,15 @@ def _columns_for_graphql_selection(info: GraphQLResolveInfo) -> Set[str]:
 
 
 # https://github.com/mirumee/ariadne/issues/287
-def _collect_predicate_names(selections):  # pragma: no cover
+def _collect_predicate_names(selections, fragments):
     predicates = []
     for selection in selections:
         if isinstance(selection, graphql.InlineFragmentNode):
-            predicates.extend(_collect_predicate_names(selection.selection_set.selections))
+            predicates.extend(_collect_predicate_names(selection.selection_set.selections, fragments))
+        elif isinstance(selection, graphql.FragmentSpreadNode):
+            fragment = fragments.get(selection.name.value)
+            if fragment is not None:
+                predicates.extend(_collect_predicate_names(fragment.selection_set.selections, fragments))
         else:
             predicates.append(selection.name.value)
 
