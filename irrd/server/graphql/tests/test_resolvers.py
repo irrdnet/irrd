@@ -70,7 +70,9 @@ MOCK_RPSL_DB_RESULT = [
 
 @pytest.fixture()
 def prepare_resolver(monkeypatch):
-    resolvers._collect_predicate_names = lambda selections, fragments=None: ["asn", "prefix", "ipLast"]
+    monkeypatch.setattr(
+        resolvers, "_collect_predicate_names", lambda selections, fragments=None: ["asn", "prefix", "ipLast"]
+    )
 
     mock_database_query = Mock(spec=RPSLDatabaseQuery)
     monkeypatch.setattr(
