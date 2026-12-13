@@ -22,6 +22,22 @@ from .resolvers import (
 from .schema_generator import SchemaGenerator
 
 
+def _offload(func):
+    """
+    Run a generator resolver in a worker thread. sync_to_async() alone returns
+    the generator unexecuted, so its body (the database queries) would run on
+    the event loop thread; materialising the results here runs them in the
+    worker. thread_sensitive=True serialises the calls, as the shared
+    DatabaseHandler connection is not safe for concurrent use.
+    """
+
+    @sta(thread_sensitive=True)
+    def wrapper(*args, **kwargs):
+        return list(func(*args, **kwargs))
+
+    return wrapper
+
+
 def build_executable_schema():
     """
     Build an executable schema.
@@ -34,39 +50,29 @@ def build_executable_schema():
     schema.rpsl_object_type.set_type_resolver(sta(resolve_rpsl_object_type, thread_sensitive=False))
     schema.rpsl_contact_union_type.set_type_resolver(sta(resolve_rpsl_object_type, thread_sensitive=False))
 
-    schema.query_type.set_field("rpslObjects", sta(resolve_rpsl_objects, thread_sensitive=False))
-    schema.query_type.set_field("databaseStatus", sta(resolve_database_status, thread_sensitive=False))
-    schema.query_type.set_field("asnPrefixes", sta(resolve_asn_prefixes, thread_sensitive=False))
-    schema.query_type.set_field("asSetPrefixes", sta(resolve_as_set_prefixes, thread_sensitive=False))
-    schema.query_type.set_field(
-        "recursiveSetMembers", sta(resolve_recursive_set_members, thread_sensitive=False)
-    )
+    schema.query_type.set_field("rpslObjects", _offload(resolve_rpsl_objects))
+    schema.query_type.set_field("databaseStatus", _offload(resolve_database_status))
+    schema.query_type.set_field("asnPrefixes", _offload(resolve_asn_prefixes))
+    schema.query_type.set_field("asSetPrefixes", _offload(resolve_as_set_prefixes))
+    schema.query_type.set_field("recursiveSetMembers", _offload(resolve_recursive_set_members))
 
-    schema.rpsl_object_type.set_field(
-        "mntByObjs", sta(resolve_rpsl_object_mnt_by_objs, thread_sensitive=False)
-    )
-    schema.rpsl_object_type.set_field("journal", sta(resolve_rpsl_object_journal, thread_sensitive=False))
+    schema.rpsl_object_type.set_field("mntByObjs", _offload(resolve_rpsl_object_mnt_by_objs))
+    schema.rpsl_object_type.set_field("journal", _offload(resolve_rpsl_object_journal))
     for object_type in schema.object_types:
         if "adminCObjs" in schema.graphql_types[object_type.name]:
-            object_type.set_field("adminCObjs", sta(resolve_rpsl_object_adminc_objs, thread_sensitive=False))
+            object_type.set_field("adminCObjs", _offload(resolve_rpsl_object_adminc_objs))
     for object_type in schema.object_types:
         if "techCObjs" in schema.graphql_types[object_type.name]:
-            object_type.set_field("techCObjs", sta(resolve_rpsl_object_techc_objs, thread_sensitive=False))
+            object_type.set_field("techCObjs", _offload(resolve_rpsl_object_techc_objs))
     for object_type in schema.object_types:
         if "mbrsByRefObjs" in schema.graphql_types[object_type.name]:
-            object_type.set_field(
-                "mbrsByRefObjs", sta(resolve_rpsl_object_members_by_ref_objs, thread_sensitive=False)
-            )
+            object_type.set_field("mbrsByRefObjs", _offload(resolve_rpsl_object_members_by_ref_objs))
     for object_type in schema.object_types:
         if "memberOfObjs" in schema.graphql_types[object_type.name]:
-            object_type.set_field(
-                "memberOfObjs", sta(resolve_rpsl_object_member_of_objs, thread_sensitive=False)
-            )
+            object_type.set_field("memberOfObjs", _offload(resolve_rpsl_object_member_of_objs))
     for object_type in schema.object_types:
         if "membersObjs" in schema.graphql_types[object_type.name]:
-            object_type.set_field(
-                "membersObjs", sta(resolve_rpsl_object_members_objs, thread_sensitive=False)
-            )
+            object_type.set_field("membersObjs", _offload(resolve_rpsl_object_members_objs))
 
     @schema.asn_scalar_type.value_parser
     def parse_asn_scalar(value):
