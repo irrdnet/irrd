@@ -158,18 +158,18 @@ defined in the schema::
     type DatabaseStatus {
         source_type: String!
         source: String!
-        authoritative: Boolean!
+        authoritative: Boolean
         objectClassFilter: [String!]
-        rpkiRovFilter: Boolean!
-        scopefilterEnabled: Boolean!
+        rpkiRovFilter: Boolean
+        scopefilterEnabled: Boolean
         routePreference: Int
-        localJournalKept: Boolean!
+        localJournalKept: Boolean
         serialOldestJournal: Int
         serialNewestJournal: Int
         serialLastExport: Int
         serialNewestMirror: Int
         lastUpdate: String
-        synchronisedSerials: Boolean!
+        synchronisedSerials: Boolean
         aliased_sources: [String!]
     }
 
@@ -515,9 +515,9 @@ The other possible arguments for the query are:
   route preference statuses in the database.
   If omitted, the default is to filter on visible objects. Valid values are
   defined in the ``RoutePreferenceStatus`` enum in the schema.
-* ``recordLimit``: limits the query to return this many results. Related
-  object query results (explained in detail later) do not count towards
-  this limit.
+* ``recordLimit``: limits the query to return this many results. Must be at
+  least 1. Related object query results (explained in detail later) do not
+  count towards this limit.
 
 Most arguments expect an array, and this is interpreted as an OR query.
 The separate arguments are joined as an AND query.
