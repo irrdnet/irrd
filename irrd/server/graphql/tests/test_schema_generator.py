@@ -43,12 +43,12 @@ enum RoutePreferenceStatus {
             type DatabaseStatus {
                 source_type: String!
                 source: String!
-                authoritative: Boolean!
+                authoritative: Boolean
                 objectClassFilter: [String!]
-                rpkiRovFilter: Boolean!
-                scopefilterEnabled: Boolean!
+                rpkiRovFilter: Boolean
+                scopefilterEnabled: Boolean
                 routePreference: Int
-                localJournalKept: Boolean!
+                localJournalKept: Boolean
                 serialOldestJournal: Int
                 serialNewestJournal: Int
                 serialLastExport: Int
@@ -61,7 +61,7 @@ enum RoutePreferenceStatus {
                 nrtm4ServerLastSnapshotVersion: Int
                 rpslDataUpdated: String
                 lastUpdate: String
-                synchronisedSerials: Boolean!
+                synchronisedSerials: Boolean
                 aliased_sources: [String!]
             }
 
