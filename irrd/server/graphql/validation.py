@@ -4,7 +4,7 @@ Introspection queries from common clients use less than ten fragment
 spreads and about 70 fields.
 """
 
-from collections.abc import Collection
+from typing import Collection, List, Optional, Type
 
 from graphql import (
     ASTValidationRule,
@@ -38,10 +38,10 @@ class QuerySizeCounter(Visitor):
 def validate_query(
     schema: GraphQLSchema,
     document_ast: DocumentNode,
-    rules: Collection[type[ASTValidationRule]] | None = None,
-    max_errors: int | None = None,
+    rules: Optional[Collection[Type[ASTValidationRule]]] = None,
+    max_errors: Optional[int] = None,
     type_info=None,
-) -> list[GraphQLError]:
+) -> List[GraphQLError]:
     counter = QuerySizeCounter()
     visit(document_ast, counter)
     if counter.fragment_spreads > MAX_FRAGMENT_SPREADS:
