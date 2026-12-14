@@ -902,8 +902,8 @@ Tips
   ``asSetPrefixes`` and ``recursiveSetMembers`` already support retrieving
   for multiple ASNs/sets in one query. However, you can send multiple
   queries of any type in one request, with different parameters, using
-  aliases_. This reduces latency. One request may ask for at most 2500
-  fields in total, over all its queries, including through aliases and
+  aliases_. This reduces latency. One request may contain at most 2500
+  fields in total, over all its queries, including aliases and fields in
   fragments.
 * Many queries will be based on user input. Composing a string to embed
   the query arguments is frowned upon in GraphQL. You can use variables_
