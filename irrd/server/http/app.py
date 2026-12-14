@@ -7,7 +7,6 @@ from urllib.parse import urlparse
 import limits
 from ariadne.asgi import GraphQL
 from ariadne.asgi.handlers import GraphQLHTTPHandler
-from ariadne.validation import cost_validator
 from asgi_logger import AccessLoggerMiddleware
 from setproctitle import setproctitle
 from starlette.applications import Starlette
@@ -29,6 +28,7 @@ from irrd.server.graphql import ENV_UVICORN_WORKER_CONFIG_PATH
 from irrd.server.graphql.extensions import QueryMetadataExtension, error_formatter
 from irrd.server.graphql.graphiql_csp import GRAPHIQL_CDN_ORIGIN, build_explorer
 from irrd.server.graphql.schema_builder import build_executable_schema
+from irrd.server.graphql.validation import validate_query
 from irrd.server.http.endpoints_api import (
     ObjectSubmissionEndpoint,
     StatusEndpoint,
@@ -102,11 +102,6 @@ async def shutdown():
 
 _graphiql = build_explorer()
 
-# Bounds the fields one request may ask for, over all its queries, including
-# through aliases and fragments. Requesting every field of every object class
-# costs about 1100. Introspection fields are not counted.
-MAX_GRAPHQL_QUERY_COST = 2500
-
 graphql = GraphQL(
     build_executable_schema(),
     debug=False,
@@ -115,7 +110,7 @@ graphql = GraphQL(
     ),
     explorer=_graphiql.explorer,
     error_formatter=error_formatter,
-    validation_rules=[cost_validator(maximum_cost=MAX_GRAPHQL_QUERY_COST, default_cost=1)],
+    query_validator=validate_query,
 )
 
 STATIC_DIR = Path(__file__).parent.parent.parent / "webui" / "static"
