@@ -1,0 +1,21 @@
+============================
+Release notes for IRRD 4.5.6
+============================
+
+IRRD 4.5.6 was released on December 14, 2026, and fixes several GraphQL issues:
+
+* Queries that pass variables to required arguments were rejected as
+  too large. The previously added cost validator was replaced by a simpler
+  implementation that counts the number of fields in the
+  query (`issue 1171`_).
+* Fields requested through named fragments returned empty results
+  instead of data, and are now resolved correctly.
+* A ``recordLimit`` below 1 is now rejected with a clear error.
+* ``databaseStatus`` can now return null for fields, which matters
+  for source aliases as they have no status.
+* Database queries made by GraphQL resolvers now run in a separate
+  thread, so they no longer block other requests.
+* WebSocket requests no longer crash the query metadata extension.
+  (IRRD does not currently use GraphQL over WebSocket.)
+
+.. _issue 1171: https://github.com/irrdnet/irrd/issues/1171
