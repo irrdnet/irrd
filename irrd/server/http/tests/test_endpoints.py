@@ -12,6 +12,8 @@ from irrd.storage.preload import Preloader
 from irrd.updates.handler import ChangeSubmissionHandler
 from irrd.utils.validators import RPSLChangeSubmission, RPSLSuspensionSubmission
 
+from ...graphql.validation import MAX_FIELDS
+from ...query_resolver import QueryResolver
 from ...whois.query_parser import WhoisQueryParser
 from ...whois.query_response import (
     WhoisQueryResponse,
@@ -336,9 +338,29 @@ class TestSuspensionSubmissionEndpoint:
 
 
 class TestGraphQLValidation:
-    def test_excessive_query_cost_rejected(self):
+    def test_excessive_fields_rejected(self):
         client = TestClient(app)
-        aliases = " ".join(f"a{i}: databaseStatus {{ source }}" for i in range(1500))
+        aliases = " ".join(f"a{i}: databaseStatus {{ source }}" for i in range(MAX_FIELDS // 2 + 1))
         response = client.post("/graphql/", json={"query": "query { " + aliases + " }"})
         assert response.status_code == 400
-        assert "maximum cost" in response.text
+        assert f"more than {MAX_FIELDS} fields" in response.text
+
+    def test_required_argument_variable(self, monkeypatch):
+        # https://github.com/irrdnet/irrd/issues/1171
+        mock_query_resolver = Mock(spec=QueryResolver)
+        mock_query_resolver.members_for_set_per_source.return_value = {"EXAMPLE": ["AS65537"]}
+        monkeypatch.setattr(
+            "irrd.server.graphql.resolvers.QueryResolver",
+            lambda preloader, database_handler: mock_query_resolver,
+        )
+        monkeypatch.setattr(app.state, "preloader", Mock(spec=Preloader), raising=False)
+        monkeypatch.setattr(app.state, "database_handler", Mock(spec=DatabaseHandler), raising=False)
+
+        query = "query q($sets: [String!]!) { recursiveSetMembers(setNames: $sets) { rpslPk members } }"
+        response = TestClient(app).post(
+            "/graphql/", json={"query": query, "variables": {"sets": ["AS-EXAMPLE"]}}
+        )
+        assert response.status_code == 200
+        assert response.json()["data"] == {
+            "recursiveSetMembers": [{"rpslPk": "AS-EXAMPLE", "members": ["AS65537"]}]
+        }
