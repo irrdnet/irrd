@@ -8,7 +8,7 @@ from irrd.rpsl.rpsl_objects import RPSLKeyCert, rpsl_object_from_text
 from irrd.scopefilter.validators import ScopeFilterValidator
 from irrd.storage.database_handler import DatabaseHandler
 from irrd.storage.models import DatabaseOperation, JournalEntryOrigin
-from irrd.utils.text import remove_last_modified, split_paragraphs_rpsl
+from irrd.utils.text import remove_last_modified, split_paragraphs_rpsl, splitline_unicodesafe
 
 from ..storage.queries import RPSLDatabaseQuery
 from .nrtm_operation import NRTMOperation
@@ -21,6 +21,7 @@ nrtm_start_line_re = re.compile(
     ),
     flags=re.MULTILINE,
 )
+nrtm_error_line_re = re.compile(r"^%+ *ERROR", flags=re.IGNORECASE)
 
 
 class RPSLImportError(Exception):
@@ -336,6 +337,9 @@ class NRTMStreamParser:
 
     def _split_stream(self, data: str) -> None:
         """Split a stream into individual operations."""
+        if self._handle_possible_error_response(data):
+            return
+
         paragraphs = split_paragraphs_rpsl(data, strip_comments=False)
         last_comment_seen = ""
 
@@ -369,6 +373,28 @@ class NRTMStreamParser:
 
         if self.last_serial > 0:
             self.database_handler.record_serial_newest_mirror(self.source, self.last_serial)
+
+    def _handle_possible_error_response(self, data: str) -> bool:
+        """
+        Check whether the mirror server rejected the query, and if so, record this.
+
+        Such a response has an error comment, and no START line. An error after a
+        START line is an incomplete stream, which is handled in _split_stream().
+        This does not raise an exception, as there are no operations to discard.
+        """
+        errors = []
+        for line in splitline_unicodesafe(data):
+            if nrtm_start_line_re.match(f"{line}\n"):
+                return False
+            if nrtm_error_line_re.match(line):
+                errors.append(line.strip())
+        if not errors:
+            return False
+
+        msg = f"NRTM query for {self.source} was rejected by the mirror server: {' '.join(errors)}"
+        logger.error(msg)
+        self.database_handler.record_mirror_error(self.source, msg)
+        return True
 
     def _handle_possible_start_line(self, line: str) -> bool:
         """Check whether a line is an NRTM START line, and if so, handle it."""

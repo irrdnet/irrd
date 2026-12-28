@@ -371,6 +371,41 @@ class TestNRTMStreamParser:
         assert mock_dh.mock_calls[0][1][0] == "TEST"
         assert error_msg in mock_dh.mock_calls[0][1][1]
 
+    @pytest.mark.parametrize(
+        "error_line",
+        [
+            "%% ERROR: Serials 5898302 - 6189802 do not exist",
+            "%ERROR:401: (Requesting serials older than 14 days will be rejected)",
+            "% ERROR: 4: Invalid range",
+        ],
+    )
+    def test_error_response_without_start_line(self, error_line, caplog):
+        mock_dh = Mock()
+        parser = NRTMStreamParser("TEST", f"% NRTM service\n\n{error_line}\n\n", mock_dh)
+
+        assert not parser.operations
+        assert len(mock_dh.mock_calls) == 1
+        assert mock_dh.mock_calls[0][0] == "record_mirror_error"
+        assert mock_dh.mock_calls[0][1][0] == "TEST"
+        assert error_line in mock_dh.mock_calls[0][1][1]
+        assert [r.levelname for r in caplog.records if error_line in r.getMessage()] == ["ERROR"]
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            "",
+            "% Warning: there are no newer updates available\n\n",
+            "% Warning (1): there are no newer updates available\n\n",
+        ],
+    )
+    def test_no_newer_updates_is_not_an_error(self, response, caplog):
+        mock_dh = Mock()
+        parser = NRTMStreamParser("TEST", response, mock_dh)
+
+        assert not parser.operations
+        assert not mock_dh.mock_calls
+        assert not caplog.records
+
     def test_test_parse_nrtm_invalid_invalid_version(self):
         mock_dh = Mock()
         with pytest.raises(ValueError) as ve:
