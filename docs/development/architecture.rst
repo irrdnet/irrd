@@ -104,27 +104,32 @@ heavily on Redis. It preloads all prefixes originated by each
 ASN, and the members of as-set and route-set objects, split by RPSL source.
 There are a few steps involved:
 
-* The database handler tracks the object classes of RPSL objects that
-  have been upserted or deleted.
+* The database handler tracks the object classes and sources of RPSL
+  objects that have been upserted or deleted.
 * When the transaction is committed, the handler will signal the
-  preloader with the modified object classes.
-* The preloader sends a pubsub message over Redis.
+  preloader with the modified object classes and sources.
+* The preloader sends a pubsub message over Redis, naming the changed
+  sources.
 * The ``PreloadStoreManager`` process receives the message. If the object
   classes are relevant (route(6), as-set, aut-num, route-set), it starts
   a ``PreloadUpdater`` thread. If one is already running, it starts
   a second one, which will be locked waiting for the first one.
   If there are already two running, it will do nothing - the change
   will be picked up already by the updater that hasn't started yet.
-* The ``PreloadUpdater`` thread loads the objects of the relevant classes,
-  and creates a dict with all prefixes originated per ASN per source, and
-  one with the members of each set per source.
-* The store manager stores this data in Redis, and sends a different
-  pubsub message.
+* The ``PreloadUpdater`` thread loads the objects of the relevant classes
+  for the changed sources, and creates a dict with all prefixes originated
+  per ASN per source, and one with the members of each set per source.
+* The store manager stores this data in Redis, replacing only the keys
+  of the changed sources, and sends a different pubsub message, again
+  naming those sources.
 * Each process that handles user queries listens to this second pubsub
-  message, with a ``PersistentPubSubWorkerThread``, and loads the
-  data from Redis into a local dict.
+  message, with a ``PersistentPubSubWorkerThread``, and loads the data
+  for those sources from Redis into a local dict.
 * Each process that handles user queries uses the local dict through
   their ``Preloader`` object.
+
+A signal that does not name any object classes or sources, which happens
+when the changes are unknown, reloads the entire store.
 
 The reason for a two step process is that the first step, getting the
 objects from the database, is rather slow, in the order of 30-60 seconds.
